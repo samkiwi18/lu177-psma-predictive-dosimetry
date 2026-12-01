@@ -11,7 +11,7 @@ virtual cohorts, Monte Carlo doses, network weights, tables, figures) inherits t
 | Lu-177 DOTATATE anonymized patient datasets, University of Michigan Deep Blue Data (doi:10.7302/0n8e-rz46 and related records) | CC BY-NC 4.0 (verified on the Deep Blue record) | any publication or presentation must carry the acknowledgement text given in `README.md` and in the `acknowledgement` field of the `dewaraja2021*` entries of `references.bib` |
 | TotalSegmentator dataset v2.0.1 | CC BY 4.0 | TotalSegmentator software: Apache-2.0 |
 | OpenDose S-values (opendose.polsl.pl) | CC BY-SA 4.0 | downloaded by `scripts/dataset/fetch_opendose_svalues.py`, not included |
-| Lanconelli et al., Phys Med Biol 2012, voxel S-values | copyright of the authors and publisher | not included; supply your own reference table to `scripts/analysis/compare_vsv_lanconelli.py` |
+| Lanconelli et al., Phys Med Biol 2012, voxel S-values (Lu-177, 4 mm, soft tissue) | numerical values supplied by the authors on request; not redistributed | supply the file yourself to `scripts/analysis/compare_vsv_lanconelli.py`: tab-separated text, latin-1, two header lines, then columns i, j, k (voxel offsets 0..5, one octant) and S in mGy/(MBq s), 216 rows (also in the script's `--help`) |
 
 The aggregate tables in `docs/results/` are summary statistics computed on a virtual cohort built from
 PSMA-PET-CT-Lesions anatomies, and on two Deep Blue patients; they are provided for non-commercial use under the

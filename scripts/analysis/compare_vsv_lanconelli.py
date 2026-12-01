@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import itertools
 import json
 import pathlib
 
@@ -7,7 +8,13 @@ import numpy as np
 import pandas as pd
 
 MEV_TO_J = 1.602176634e-13
-CONTROLS = ("ion_water_split", "ion_water_post", "ion_soft", "beta_water", "beta_soft", "photon_water", "photon_water_post")
+KERNELS = ("ion_water_split", "ion_soft", "matched_soft_split", "ion_soft_split")
+SHELLS = (("0", 0.0, 0.0), ("4", 4.0, 4.0), ("5-7", 5.0, 7.0), ("8-12.5", 8.0, 12.5), (">12.5", 12.5 + 1e-9, np.inf))
+OCTANT = 6
+REFERENCE_FORMAT = """Reference file (not distributed; numerical values from the authors of Lanconelli et al. 2012,
+Phys Med Biol 57:517, on request): Lu-177, 4 mm voxels, soft tissue. Tab-separated text, latin-1, two header
+lines (title, then column names), then one row per voxel of one octant with columns i, j, k (voxel offsets
+from the source voxel, 0..5) and S in mGy/(MBq s): 216 rows."""
 RE_CM = 2.8179403262e-13
 ME_MEV = 0.51099895
 ELECTRONS_PER_G_WATER = 10 / 18.01528 * 6.02214076e23
@@ -140,18 +147,46 @@ def rotate(d, c, phi):
     return out / np.linalg.norm(out, axis=1, keepdims=True)
 
 
-def shell_table(kernel, rel_unc, voxel_mm):
+
+def read_reference(path):
+    d = pd.read_csv(path, sep="\t", encoding="latin-1", skiprows=2, header=None, usecols=[0, 1, 2, 3],
+                    names=["i", "j", "k", "S_ref"])
+    d[["i", "j", "k"]] = d[["i", "j", "k"]].astype(int)
+    full = {(i, j, k) for i in range(OCTANT) for j in range(OCTANT) for k in range(OCTANT)}
+    if set(map(tuple, d[["i", "j", "k"]].values)) != full or len(d) != len(full):
+        raise ValueError(f"{path}: expected one row for every i, j, k in 0..{OCTANT - 1}")
+    return d
+
+
+def orbit(i, j, k):
+    """All voxels equivalent to (i, j, k) under sign changes and axis permutations."""
+    out = set()
+    for a, b, c in itertools.permutations((i, j, k)):
+        for sa, sb, sc in itertools.product((1, -1), repeat=3):
+            out.add((sa * a, sb * b, sc * c))
+    return sorted(out)
+
+
+def fold(kernel, rel_unc=None):
+    """Octant of a cubic kernel centred on the source voxel: mean over the 8 sign images, then over the index
+    permutations (every voxel of the orbit has the same weight), with the standard error of that mean."""
     c = kernel.shape[0] // 2
-    idx = np.indices(kernel.shape) - c
-    n = (idx ** 2).sum(0)
-    rows = []
-    for m in np.unique(n):
-        sel = n == m
-        vals = kernel[sel]
-        abs_unc = np.sqrt(np.sum((vals * rel_unc[sel]) ** 2)) / sel.sum() if rel_unc is not None else np.nan
-        rows.append({"n": int(m), "r_mm": voxel_mm * np.sqrt(m), "nvox": int(sel.sum()),
-                     "S": vals.mean(), "S_se": abs_unc})
-    return pd.DataFrame(rows)
+    s = np.zeros((OCTANT,) * 3)
+    se = np.full((OCTANT,) * 3, np.nan)
+    for i, j, k in itertools.product(range(OCTANT), repeat=3):
+        idx = tuple(np.array(orbit(i, j, k)).T + c)
+        vals = kernel[idx]
+        s[i, j, k] = vals.mean()
+        if rel_unc is not None:
+            se[i, j, k] = np.sqrt(np.sum((vals * rel_unc[idx]) ** 2)) / len(vals)
+    return s, se
+
+
+def shell_of(r):
+    for name, lo, hi in SHELLS:
+        if lo <= r <= hi:
+            return name
+    raise ValueError(r)
 
 
 def load_gate(folder):
@@ -159,157 +194,132 @@ def load_gate(folder):
     folder = pathlib.Path(folder)
     k = np.load(folder / "vsv_lu177_mGy_per_MBq_s.npy")
     u = sitk.GetArrayFromImage(sitk.ReadImage(str(folder / "vsv_dose_uncertainty.mhd")))
-    return k, u
+    meta = json.loads((folder / "results.json").read_text())
+    return k, u, meta
 
 
 def main():
-    p = argparse.ArgumentParser(description="Compare the GATE Lu-177 4 mm VSV with reference values of Lanconelli et al. 2012 "
-                                "(Phys Med Biol 57:517). The reference table is not distributed: supply your own CSV with columns "
-                                "distance_mm, S_mGy_per_MBq_s (soft tissue, 4 mm voxels).")
-    p.add_argument("--kernel", default="output/vsv")
-    p.add_argument("--controls", default="output/vsv_lanconelli")
-    p.add_argument("--lanconelli", required=True, help="CSV with columns distance_mm, S_mGy_per_MBq_s")
+    p = argparse.ArgumentParser(
+        description="Compare GATE Lu-177 4 mm voxel S-value kernels (21^3, folded onto one octant) with the numerical "
+                    "values of Lanconelli et al. 2012. " + REFERENCE_FORMAT,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("reference", help="path to the reference file (format above), e.g. 177Lu4mmsoft.txt")
+    p.add_argument("--controls", default="output/vsv_lanconelli", help="folder holding one subfolder per GATE kernel")
+    p.add_argument("--kernels", nargs="+", default=list(KERNELS), help="subfolders of --controls to compare")
     p.add_argument("--out", default="output/vsv")
+    p.add_argument("--photon-mc", action="store_true",
+                   help="also fold the independent NumPy photon-only kernel (cached in --controls/photon_mc.npz, else simulated)")
     p.add_argument("--photons", type=int, default=4_000_000)
     p.add_argument("--seed", type=int, default=20261117)
     args = p.parse_args()
     out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     ctrl = pathlib.Path(args.controls)
     voxel = 4.0
 
-    k, u = load_gate(args.kernel)
-    main_tab = shell_table(k, u, voxel)
+    ref = read_reference(args.reference)
+    ref["n"] = ref["i"] ** 2 + ref["j"] ** 2 + ref["k"] ** 2
+    ref["r_mm"] = voxel * np.sqrt(ref["n"])
+    ref["shell"] = ref["r_mm"].map(shell_of)
+    ref["unique"] = (ref["i"] >= ref["j"]) & (ref["j"] >= ref["k"])
+    ii, jj, kk = ref["i"].values, ref["j"].values, ref["k"].values
 
-    cache = ctrl / "photon_mc.npz"
-    if cache.exists():
-        z = np.load(cache)
-        s_ph, escaped = z["s"], float(z["escaped"])
-    else:
-        s_ph, _, escaped = photon_vsv(args.photons, voxel, k.shape[0], 150.0, args.seed)
-        ctrl.mkdir(parents=True, exist_ok=True)
-        np.savez(cache, s=s_ph, escaped=escaped, photons=args.photons, seed=args.seed)
-    ph_tab = shell_table(s_ph, None, voxel)
-    main_tab["S_photon_mc"] = ph_tab["S"].values
+    meta = {}
+    for name in args.kernels:
+        k, u, meta[name] = load_gate(ctrl / name)
+        s, se = fold(k, u)
+        ref[f"S_{name}"] = s[ii, jj, kk]
+        ref[f"se_{name}"] = se[ii, jj, kk]
+        ref[f"ratio_{name}"] = ref[f"S_{name}"] / ref["S_ref"]
+    names = list(args.kernels)
+    if args.photon_mc:
+        cache = ctrl / "photon_mc.npz"
+        if cache.exists():
+            s_ph = np.load(cache)["s"]
+        else:
+            s_ph, _, escaped = photon_vsv(args.photons, voxel, 21, 150.0, args.seed)
+            np.savez(cache, s=s_ph, escaped=escaped, photons=args.photons, seed=args.seed)
+        ref["S_photon_mc"] = fold(s_ph)[0][ii, jj, kk]
+        ref["ratio_photon_mc"] = ref["S_photon_mc"] / ref["S_ref"]
+    ref.to_csv(out / "lanconelli_voxels.csv", index=False)
 
-    controls = {}
-    for name in CONTROLS:
-        f = ctrl / name
-        if (f / "vsv_lu177_mGy_per_MBq_s.npy").exists():
-            kc, uc = load_gate(f)
-            t = shell_table(kc, uc, voxel)
-            main_tab[f"S_{name}"] = t["S"].values
-            main_tab[f"S_{name}_se"] = t["S_se"].values
-            controls[name] = json.loads((f / "results.json").read_text())
+    u = ref[ref["unique"]]
+    rows = []
+    for name in names + (["photon_mc"] if args.photon_mc else []):
+        for shell, _, _ in SHELLS:
+            d = (u.loc[u["shell"] == shell, f"ratio_{name}"] - 1) * 100
+            rows.append({"kernel": name, "shell_mm": shell, "voxels": len(d), "median_pct": d.median(),
+                         "min_pct": d.min(), "max_pct": d.max()})
+    shells = pd.DataFrame(rows)
+    shells.to_csv(out / "lanconelli_shells.csv", index=False)
 
-    lan = pd.read_csv(args.lanconelli)
-    lan["n"] = np.rint((lan["distance_mm"] / voxel) ** 2).astype(int)
-    lan["lattice_mm"] = voxel * np.sqrt(lan["n"])
-    m = lan.merge(main_tab, on="n", how="left")
-    m["ratio_gate_lanconelli"] = m["S"] / m["S_mGy_per_MBq_s"]
-    m["ratio_se_stat"] = m["S_se"] / m["S_mGy_per_MBq_s"]
-    m["ratio_photon_mc_lanconelli"] = m["S_photon_mc"] / m["S_mGy_per_MBq_s"]
-    m["gate_over_photon_mc"] = m["S"] / m["S_photon_mc"]
-    if "S_photon_water_post" in m:
-        m["gate_photon_post_over_photon_mc"] = m["S_photon_water_post"] / m["S_photon_mc"]
-        m["gate_photon_random_over_photon_mc"] = m["S_photon_water"] / m["S_photon_mc"]
-    if "S_beta_soft" in m and "S_photon_water_post" in m:
-        m["ratio_beta_soft_plus_photon_lanconelli"] = (m["S_beta_soft"] + m["S_photon_water_post"]) / m["S_mGy_per_MBq_s"]
-    for name in controls:
-        m[f"ratio_{name}_lanconelli"] = m[f"S_{name}"] / m["S_mGy_per_MBq_s"]
-    m.to_csv(out / "lanconelli_comparison.csv", index=False)
-    main_tab.to_csv(out / "vsv_shells.csv", index=False)
-
-    import opengate.sources.utility as rad
-    y = {kind: float(np.sum(np.asarray(rad.get_spectrum("Lu177", kind).energies) *
-                            np.asarray(rad.get_spectrum("Lu177", kind).weights)))
+    y = {kind: float(np.sum(np.asarray(rad_spectrum(kind).energies) * np.asarray(rad_spectrum(kind).weights)))
          for kind in ("beta-", "auger", "IE", "gamma", "X")}
-    mass_water = (voxel * 1e-3) ** 3 * 1000.0
-    to_s = MEV_TO_J * 1e9
-    electrons = y["beta-"] + y["auger"] + y["IE"]
-    limits = {
-        "full_electrons_water": electrons * to_s / mass_water,
-        "beta_only_water": y["beta-"] * to_s / mass_water,
-        "beta_only_rho_1.03": y["beta-"] * to_s / (mass_water * 1.03),
-        "beta_only_rho_1.04": y["beta-"] * to_s / (mass_water * 1.04),
-        "full_electrons_rho_1.03": electrons * to_s / (mass_water * 1.03),
-    }
-    c = k.shape[0] // 2
-    n_all = ((np.indices(k.shape) - c) ** 2).sum(0)
-    total = k.sum()
-    tail = k[n_all >= 4].sum()
-    lan_by_n = dict(zip(lan["n"], lan["S_mGy_per_MBq_s"]))
-    ratio_tail = m.loc[m["n"] >= 4, "ratio_gate_lanconelli"]
-    e_tab, tau_tab, mu_tab, slope = photo_table()
     summary = {
-        "emitted_keV_per_decay": {kk: v * 1e3 for kk, v in y.items()},
-        "electrons_keV": electrons * 1e3,
-        "electron_ratio_full_over_beta": electrons / y["beta-"],
-        "limits_mGy_per_MBq_s": limits,
-        "gate_centre": float(k[c, c, c]),
-        "lanconelli_centre": float(lan_by_n[0]),
-        "gate_centre_over_full_limit_water": float(k[c, c, c] / limits["full_electrons_water"]),
-        "lanconelli_centre_over_beta_limit_1.04": float(lan_by_n[0] / limits["beta_only_rho_1.04"]),
-        "lanconelli_centre_over_beta_limit_1.03": float(lan_by_n[0] / limits["beta_only_rho_1.03"]),
-        "kernel_sum_share_n_ge_4": float(tail / total),
-        "kernel_sum_share_n_ge_4_if_tail_scaled_by_median_ratio": float(
-            (tail / np.median(ratio_tail)) / (total - tail + tail / np.median(ratio_tail))),
-        "median_tail_ratio_n_ge_4": float(np.median(ratio_tail)),
-        "photon_mc_photons": args.photons,
-        "photon_mc_escaped_MeV_per_decay": escaped,
-        "photon_mc_in_kernel_MeV_per_decay": float(s_ph.sum() / to_s * mass_water),
-        "photon_emitted_MeV_per_decay": y["gamma"] + y["X"],
-        "photo_fit_slope": slope,
-        "mu_model_over_nist": dict(zip([f"{e*1e3:g} keV" for e in e_tab[8:20]],
-                                       ((np.exp(np.interp(np.log(e_tab[8:20]), np.log(e_tab), np.log(tau_tab)))
-                                         + kn_total(e_tab[8:20])) / mu_tab[8:20]).round(4).tolist())),
-        "controls": {kk: {"S_centre": v["S_centre_mGy_per_MBq_s"], "S_face": v["S_first_neighbour_mGy_per_MBq_s"],
-                          "deposited_MeV": v["kernel_deposited_MeV_per_decay"], "decays": v["decays"]}
-                     for kk, v in controls.items()},
+        "reference": str(args.reference),
+        "statistics": "relative difference GATE/reference - 1 in %, over the unique voxels i >= j >= k of the octant",
+        "emitted_keV_per_decay": {kk_: v * 1e3 for kk_, v in y.items()},
+        "kernels": {name: {kk_: meta[name].get(kk_) for kk_ in ("material", "density_g_cm3", "source", "hit_type", "decays", "cut_mm")}
+                    for name in names},
+        "max_stat_rel_se_pct": {name: float(np.nanmax(u[f"se_{name}"] / u[f"S_{name}"]) * 100) for name in names},
+        "shells": shells.to_dict(orient="records"),
     }
     (out / "lanconelli_summary.json").write_text(json.dumps(summary, indent=2))
-    print(json.dumps(summary, indent=2))
-    print(m[["distance_mm", "n", "lattice_mm", "S_mGy_per_MBq_s", "S", "ratio_gate_lanconelli", "ratio_se_stat",
-             "ratio_photon_mc_lanconelli", "gate_over_photon_mc"] +
-            [c for c in ("gate_photon_post_over_photon_mc", "gate_photon_random_over_photon_mc") if c in m] +
-            [f"ratio_{nm}_lanconelli" for nm in controls]].to_string(float_format=lambda v: f"{v:.4g}"))
-
-    figure(main_tab, m, controls, out / "lanconelli_comparison.png")
+    print(shells.to_string(index=False, float_format=lambda v: f"{v:+.1f}"))
+    figure(ref, names, out / "lanconelli_comparison.png")
 
 
-def figure(tab, m, controls, path):
+def rad_spectrum(kind):
+    import opengate.sources.utility as rad
+    return rad.get_spectrum("Lu177", kind)
+
+
+LABELS = {
+    "ion_water_split": "full decay, water",
+    "ion_soft": "full decay, soft tissue 1.03, random scoring",
+    "matched_soft_split": "beta + photons, soft tissue 1.04",
+    "ion_soft_split": "full decay, soft tissue 1.04",
+}
+COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
+MARKERS = ("o", "s", "D", "^", "v", "P")
+
+
+def figure(ref, names, path):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, (a, b) = plt.subplots(2, 1, figsize=(7, 7), sharex=True, gridspec_kw={"height_ratios": [2, 1]})
-    a.semilogy(tab["r_mm"], tab["S"], "o", ms=4, color="#9aa5b1", label="GATE water, output/vsv (hit type random), 1e7 decays")
-    if "S_ion_water_split" in tab:
-        a.semilogy(tab["r_mm"], tab["S_ion_water_split"], "o", ms=3, color="#1f5fa8", label="GATE water, photon steps at post-step point, 1e7 decays")
-    pos = tab["S_photon_mc"] > 0
-    a.semilogy(tab["r_mm"][pos & (tab["n"] >= 1)], tab["S_photon_mc"][pos & (tab["n"] >= 1)], "s", ms=3, mfc="none",
-               color="#2a9d5c", label="photons only, independent NumPy MC (water)")
-    a.semilogy(m["distance_mm"], m["S_mGy_per_MBq_s"], "^", ms=6, color="#c0392b",
-               label="Lanconelli 2012, soft tissue (user-supplied reference)")
+    u = ref[ref["unique"]].sort_values("r_mm")
+    fig, (a, b) = plt.subplots(2, 1, figsize=(7.5, 7.5), sharex=True, gridspec_kw={"height_ratios": [3, 2]})
+    a.semilogy(u["r_mm"], u["S_ref"], "_", ms=14, mew=2, color="#222222", label="Lanconelli et al. 2012 (authors' values)", zorder=5)
+    n = len(names)
+    for m, name in enumerate(names):
+        dx = (m - (n - 1) / 2) * 0.18
+        kw = dict(color=COLORS[m], marker=MARKERS[m], ms=4.5, ls="none", mfc="none", mew=1.2, label=LABELS.get(name, name))
+        a.semilogy(u["r_mm"] + dx, u[f"S_{name}"], **kw)
+        b.plot(u["r_mm"] + dx, (u[f"ratio_{name}"] - 1) * 100, **kw)
     a.set_ylabel("S (mGy / (MBq s))")
-    a.set_title("Lu-177 voxel S values, 4 mm voxels")
-    a.grid(alpha=0.3, which="both")
-    a.legend(fontsize=8)
-    b.errorbar(m["lattice_mm"], m["ratio_gate_lanconelli"], yerr=np.hypot(m["ratio_se_stat"], 0.04 * m["ratio_gate_lanconelli"]),
-               fmt="o", color="#9aa5b1", ms=4, capsize=2, label="output/vsv (random) / Lanconelli (bars: stat + 4% digitisation)")
-    if "ratio_ion_water_split_lanconelli" in m:
-        b.errorbar(m["lattice_mm"] + 0.3, m["ratio_ion_water_split_lanconelli"],
-                   yerr=np.hypot(m["S_ion_water_split_se"] / m["S_mGy_per_MBq_s"], 0.04 * m["ratio_ion_water_split_lanconelli"]),
-                   fmt="o", color="#1f5fa8", ms=4, capsize=2, label="corrected water kernel / Lanconelli")
-    if "ratio_beta_soft_plus_photon_lanconelli" in m:
-        b.plot(m["lattice_mm"] - 0.3, m["ratio_beta_soft_plus_photon_lanconelli"], "x", color="#e08a1e", ms=5,
-               label="GATE beta only (ICRP soft tissue) + photons (post) / Lanconelli")
-    b.plot(m["lattice_mm"], m["ratio_photon_mc_lanconelli"].where(m["n"] >= 4), "s", mfc="none", color="#2a9d5c", ms=4,
-           label="independent photon MC / Lanconelli (n >= 4 only)")
-    b.set_ylim(0.6, 2.0)
-    b.axhline(1, color="k", lw=0.8)
-    b.set_ylabel("ratio to Lanconelli")
+    a.set_title("Lu-177 voxel S-values, 4 mm voxels (octant, unique voxels)")
+    a.grid(alpha=0.25, which="major")
+    a.legend(fontsize=8, frameon=False)
+    r = u.groupby("shell", sort=False)["r_mm"].agg(["min", "max"])
+    for lo, hi in zip(r["max"].values[:-1], r["min"].values[1:]):
+        for ax in (a, b):
+            ax.axvline((lo + hi) / 2, color="#bbbbbb", lw=0.6, ls=":")
+    b.axhline(0, color="#222222", lw=0.8)
+    b.axhspan(-5, 5, color="#000000", alpha=0.05, lw=0)
+    lo, hi = -15, 25
+    b.set_ylim(lo, hi)
+    off = []
+    for name in names:
+        d = (u[f"ratio_{name}"] - 1) * 100
+        out = d[(d < lo) | (d > hi)]
+        if len(out):
+            off.append(f"{LABELS.get(name, name)}: {len(out)} voxels off scale, {d.min():+.0f} to {d.max():+.0f}%")
+    if off:
+        b.text(0.99, 0.97, "\n".join(off), transform=b.transAxes, ha="right", va="top", fontsize=7, color="#555555")
+    b.set_ylabel("GATE / reference - 1 (%)")
     b.set_xlabel("distance between voxel centres (mm)")
-    b.grid(alpha=0.3)
-    b.legend(fontsize=7)
+    b.grid(alpha=0.25)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
 

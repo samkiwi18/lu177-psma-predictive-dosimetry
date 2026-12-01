@@ -66,6 +66,29 @@ artefact of the GATE DoseActor on photon steps (the default `random` hit type) i
 kernels by up to 1.7 times at 6-10 mm; the scripts now use the `split` scoring, and its effect on the cohort doses
 was measured below 1% on organs.
 
+**Validation of the kernel against Lanconelli et al. (2012).** The 4 mm GATE kernels (21³ voxels, 1e7 decays, `split`
+scoring) were compared with the Lu-177 soft-tissue voxel S-values of Lanconelli et al. (numerical values supplied by
+the authors on request, not redistributed), after folding onto one octant (mean over the sign images, then over the
+index permutations). Relative differences GATE / reference - 1 over the distinct voxels, as median (range) by distance
+between voxel centres (0, 4, 5-7, 8-12.5, > 12.5 mm):
+- emulation of the reference (ICRP-107 beta spectrum plus gamma and X lines, no conversion or Auger electrons, ICRP soft
+  tissue composition at 1.04 g/cm³): -3.1%, -1.4%, +1.8% (+1.2 to +2.3), -0.4% (-1.6 to +0.5), +0.0% (-3.8 to +3.6);
+  GATE reproduces the reference within ±4% on every voxel;
+- our full-decay kernel in water: +12.9%, +8.8%, +3.3% (-0.3 to +6.9), -2.9% (-4.7 to -0.6), -3.5% (-6.9 to +1.8);
+- full decay in the same 1.04 g/cm³ soft tissue: +8.9%, +1.7%, -1.4% (-1.6 to -1.1), -3.8% (-7.3 to -2.1),
+  -4.0% (-6.7 to +2.2);
+- full decay in soft tissue with the old `random` scoring: +44% to +69% at 8-12.5 mm, which confirms the scoring
+  artefact.
+
+The centre difference of the water kernel is the source and the medium: the conversion and Auger electrons, which the
+reference leaves out and our kernel rightly includes (x1.12 at the centre), and water against 1.04 g/cm³ soft tissue
+(x1.04, handled by the density scaling); the emulation keeps a -3% residual at the centre that was not resolved
+(spectrum data, composition or transport). The tail (8 mm and beyond) is photons only and does not depend on the
+medium (water over soft tissue 1.00-1.02); it is 3-5% low because the Geant4 radioactive decay of Lu-177
+(RadioactiveDecay 6.1.2) emits 5% less photon energy per decay than ICRP-107 (33.2 against 35.1 keV, counted in
+vacuum), while the reference used Brookhaven/RADAR data, close to ICRP-107. Every GATE run with the full decay, the
+patient Monte Carlo included, therefore underestimates the photon cross-dose by about 5%.
+
 ## 5. Network
 
 A SwinUNETR (MONAI, self-supervised weights) takes the PET and CT on a 4 mm grid and predicts, per voxel, the mean and
@@ -129,4 +152,5 @@ Mean over the six structures with uptake of the median absolute log error of the
 - Real kinetics come from two Deep Blue patients (177Lu-DOTATATE): a demonstration, not a validation.
 - The network was trained on one scenario (no PET-washout link); scenarios with a link are prepared, not trained.
 - Salivary glands: segmentation volumes below published values; lacrimal glands not segmented.
-- Monte Carlo: the cohort doses use kernels with the original photon scoring (effect measured, below 1% on organs).
+- Monte Carlo: the cohort doses use kernels with the original photon scoring (effect measured, below 1% on organs);
+  the Geant4 Lu-177 decay emits about 5% less photon energy than ICRP-107 (photon cross-dose about 5% low, not corrected).

@@ -32,6 +32,22 @@ def photon_yield(nuclide="Lu177"):
     return total
 
 
+def material_density(name):
+    import opengate_core as g4
+    return g4.G4NistManager.Instance().FindOrBuildMaterial(name).GetDensity() / g4_units.g_cm3
+
+
+def material_with_density(sim, base, density_g_cm3):
+    """Elemental mass fractions of the Geant4 NIST material `base` at another density."""
+    import opengate_core as g4
+    mat = g4.G4NistManager.Instance().FindOrBuildMaterial(base)
+    elements = [mat.GetElement(i).GetSymbol() for i in range(mat.GetNumberOfElements())]
+    weights = [mat.GetElementFraction(i) for i in range(mat.GetNumberOfElements())]
+    name = f"{base}_rho{density_g_cm3:g}"
+    sim.volume_manager.material_database.add_material_weights(name, elements, weights, density_g_cm3 * g4_units.g_cm3)
+    return name
+
+
 def base_simulation(args, out):
     m = g4_units.m
     sim = gate.Simulation()
@@ -48,8 +64,12 @@ def base_simulation(args, out):
     return sim
 
 
-def add_lu177(sim, volume, n, threads, kind="ion"):
-    src = sim.add_source("GenericSource", "lu177")
+def add_lu177(sim, volume, n, threads, kind="ion", name="lu177"):
+    if kind == "matched":
+        beta = add_lu177(sim, volume, n, threads, "beta", "lu177_beta")
+        photon = add_lu177(sim, volume, int(round(n * photon_yield())), threads, "photon", "lu177_photon")
+        return [beta, photon]
+    src = sim.add_source("GenericSource", name)
     src.attached_to = volume
     if kind == "photon":
         e, w = [], []
@@ -152,12 +172,14 @@ def run_vsv(args):
 
     water = sim.add_volume("Box", "water")
     water.size = [args.phantom_mm * mm] * 3
-    water.material = args.material
+    water.material = material_with_density(sim, args.material, args.density) if args.density else args.material
     sim.physics_manager.set_production_cut(water.name, "all", args.cut_mm * mm)
 
-    src = add_lu177(sim, water.name, args.n, args.threads, args.source)
-    src.position.type = "box"
-    src.position.size = [args.voxel_mm * mm] * 3
+    sources = add_lu177(sim, water.name, args.n, args.threads, args.source)
+    sources = sources if isinstance(sources, list) else [sources]
+    for src in sources:
+        src.position.type = "box"
+        src.position.size = [args.voxel_mm * mm] * 3
 
     def configure(dose):
         dose.attached_to = water.name
@@ -182,7 +204,7 @@ def run_vsv(args):
     if args.hit_type == "split":
         merge_split_outputs(out, "vsv")
 
-    events = int(stats.counts.events)
+    events = int(stats.counts.events) if args.source != "matched" else args.n // args.threads * args.threads
     dose_gy = sitk.GetArrayFromImage(sitk.ReadImage(str(out / "vsv_dose.mhd")))
     edep = sitk.GetArrayFromImage(sitk.ReadImage(str(out / "vsv_edep.mhd")))
     per_decay = photon_yield() if args.source == "photon" else 1.0
@@ -191,7 +213,8 @@ def run_vsv(args):
 
     c = args.kernel_size // 2
     electrons, photons = emitted_energy_mev()
-    voxel_kg = (args.voxel_mm * 1e-3) ** 3 * WATER_KG_M3
+    rho = args.density or material_density(args.material)
+    voxel_kg = (args.voxel_mm * 1e-3) ** 3 * WATER_KG_M3 * rho
     limit = electrons * MEV_TO_J / voxel_kg * 1e9
     idx = np.indices(kernel.shape) - c
     r = np.sqrt((idx ** 2).sum(0)) * args.voxel_mm
@@ -200,13 +223,14 @@ def run_vsv(args):
     ax.semilogy(r.ravel(), kernel.ravel(), ".", ms=3)
     ax.set_xlabel("distance from source voxel centre (mm)")
     ax.set_ylabel("S (mGy / (MBq s))")
-    ax.set_title(f"Lu-177 voxel S-values in water, {args.voxel_mm:g} mm voxels")
+    ax.set_title(f"Lu-177 voxel S-values, {water.material}, {args.voxel_mm:g} mm voxels")
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(out / "vsv_radial_profile.png", dpi=150)
 
     results = {"voxel_mm": args.voxel_mm, "kernel_size": args.kernel_size, "phantom_mm": args.phantom_mm,
-               "material": args.material, "source": args.source, "hit_type": args.hit_type,
+               "material": water.material, "base_material": args.material, "density_g_cm3": rho,
+               "source": args.source, "hit_type": args.hit_type,
                "decays": events, "seconds": elapsed, "cut_mm": args.cut_mm, "seed": args.seed,
                "S_centre_mGy_per_MBq_s": float(kernel[c, c, c]),
                "S_first_neighbour_mGy_per_MBq_s": float(kernel[c, c, c + 1]),
@@ -280,8 +304,11 @@ def main():
     v.add_argument("--kernel-size", type=int, default=21)
     v.add_argument("--phantom-mm", type=float, default=300.0)
     v.add_argument("--material", default="G4_WATER")
-    v.add_argument("--source", choices=["ion", "beta", "photon"], default="ion",
-                   help="ion = full Lu-177 decay; beta = ICRP-107 beta- spectrum only; photon = ICRP-107 gamma and X lines >= 1 keV, kernel scaled to per decay")
+    v.add_argument("--density", type=float, default=None,
+                   help="g/cm3; if given, the phantom is --material with its elemental composition at this density (e.g. G4_TISSUE_SOFT_ICRP at 1.04 to emulate the soft tissue of Lanconelli et al. 2012)")
+    v.add_argument("--source", choices=["ion", "beta", "photon", "matched"], default="ion",
+                   help="ion = full Lu-177 decay; beta = ICRP-107 beta- spectrum only; photon = ICRP-107 gamma and X lines >= 1 keV, kernel scaled to per decay; "
+                        "matched = beta- spectrum plus the gamma and X lines per decay, no conversion or Auger electrons (the source of Lanconelli et al. 2012); --n counts decays")
     v.add_argument("--subdir", default="vsv")
 
     s = sub.choices["sphere"]

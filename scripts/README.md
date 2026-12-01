@@ -6,7 +6,7 @@ The GATE scripts score with DoseActor `hit_type = split` by default (`--hit-type
 
 | Group | Script | What it does | Output | Cost |
 |---|---|---|---|---|
-| `gate/` | `lu177_water_validation.py` | Lu-177 voxel S-value kernel in water (`vsv`) and sphere check (`sphere`) | `output/vsv/`, `output/sphere/` | minutes to hours by decays |
+| `gate/` | `lu177_water_validation.py` | Lu-177 voxel S-value kernel (`vsv`; `--material`, `--density`, `--source ion|beta|photon|matched`) and sphere check (`sphere`) | `output/vsv/`, `output/sphere/` | minutes to hours by decays |
 | | `lu177_native_kernel.py` | kernel on an anisotropic PET voxel | `output/vsv_native*/` | about 13 min per grid at 2e7 decays, 8 threads |
 | | `lu177_patient_mc.py` | voxelised Lu-177 source in a CT phantom (GATE 10) | the folder given by `--output` | about 3400 decays/s on 8 threads |
 | `monte_carlo/` | `run_mc_pilot.py` | pilot runs of nb14 (resumable) | `data/processed/psma/mc_pilot/` | |
@@ -19,6 +19,6 @@ The GATE scripts score with DoseActor `hit_type = split` by default (`--hit-type
 | | `check_psma_suv_definition.py` | SUV definition of the NIfTI against full DICOM instances | `suv_definition_check.csv` | |
 | | `audit_psma_slice_mismatch.py` | interpolated slices of one study | `psma_slice_audit_3959.csv` | |
 | | `fetch_opendose_svalues.py` | OpenDose S-values (CC BY-SA) | `mc_pilot/opendose_lu177_icrp110am.csv` | |
-| `analysis/` | `compare_vsv_lanconelli.py` | GATE kernel against Lanconelli 2012 (`--lanconelli` = your reference table, not included) | `output/vsv/lanconelli_*` | |
+| `analysis/` | `compare_vsv_lanconelli.py` | GATE kernels against the Lanconelli 2012 voxel S-values (positional argument = the reference file, not included; format in `--help`) | `output/vsv/lanconelli_*` | |
 | | `vsv_hit_type_impact.py` | effect of the DoseActor hit type in water | `output/vsv/hit_type_*` | |
 | | `hit_type_cohort_check.py` | effect of the hit type on the cohort doses | `output/vsv/hit_type_cohort*` | |
