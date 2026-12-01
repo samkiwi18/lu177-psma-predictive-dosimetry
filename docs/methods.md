@@ -84,10 +84,19 @@ The centre difference of the water kernel is the source and the medium: the conv
 reference leaves out and our kernel rightly includes (x1.12 at the centre), and water against 1.04 g/cm³ soft tissue
 (x1.04, handled by the density scaling); the emulation keeps a -3% residual at the centre that was not resolved
 (spectrum data, composition or transport). The tail (8 mm and beyond) is photons only and does not depend on the
-medium (water over soft tissue 1.00-1.02); it is 3-5% low because the Geant4 radioactive decay of Lu-177
-(RadioactiveDecay 6.1.2) emits 5% less photon energy per decay than ICRP-107 (33.2 against 35.1 keV, counted in
-vacuum), while the reference used Brookhaven/RADAR data, close to ICRP-107. Every GATE run with the full decay, the
-patient Monte Carlo included, therefore underestimates the photon cross-dose by about 5%.
+medium (water over soft tissue 1.00-1.02); it is 3-5% low, and the difference is in the photon emission data
+(`scripts/gate/lu177_photon_emission_check.py`, photons counted in vacuum, line by line). The Geant4 radioactive decay
+(Geant4 11.4.2, RadioactiveDecay 6.1.2, PhotonEvaporation 6.1.2, atomic de-excitation and ARM on) emits 33.2 keV of
+photons per decay against 35.1 in the ICRP-107 file of opengate; the X-rays are within 2.5-3.5% and switching ARM off
+removes them without changing the gamma lines, so de-excitation is not the cause. The gap is the 208.4 keV line (10.3%
+against 11.0% per decay) and the 112.9 keV line (6.2% against 6.4%): the Geant4 values are those of the RADAR data
+shipped with opengate and of current evaluations, the ICRP-107 values are older. The reference tail matches the
+ICRP-107 yields although the paper names RADAR data; whether its data carried the older yields or EGSnrc and Geant4
+differ by 4% in the photon tail cannot be told from these runs. On the smallest validation phantom with lesions (10
+sources, production settings, a photon-only run per source), photons are 0.7-7.0% of the self-dose and 75-96% of the
+cross-dose; against a decay with ICRP-107 photons our doses differ by -0.0 to -0.4% (self-dose), -4.0 to -5.0%
+(cross-dose) and, combined with the virtual patients' TIAC, by less than 1% for organs and lesions and by -3.4% for
+the L2-L4 vertebrae, whose dose is 68% cross-dose.
 
 ## 5. Network
 
@@ -153,4 +162,5 @@ Mean over the six structures with uptake of the median absolute log error of the
 - The network was trained on one scenario (no PET-washout link); scenarios with a link are prepared, not trained.
 - Salivary glands: segmentation volumes below published values; lacrimal glands not segmented.
 - Monte Carlo: the cohort doses use kernels with the original photon scoring (effect measured, below 1% on organs);
-  the Geant4 Lu-177 decay emits about 5% less photon energy than ICRP-107 (photon cross-dose about 5% low, not corrected).
+  Lu-177 photon yields differ by 5% in energy between current data (used by Geant4) and ICRP-107; on one phantom this
+  moves organ and lesion doses by less than 1% and the L2-L4 dose by 3.4%.
