@@ -7,6 +7,7 @@ The GATE scripts score with DoseActor `hit_type = split` by default (`--hit-type
 | Group | Script | What it does | Output | Cost |
 |---|---|---|---|---|
 | `gate/` | `lu177_water_validation.py` | Lu-177 voxel S-value kernel (`vsv`; `--material`, `--density`, `--source ion|beta|photon|matched`) and sphere check (`sphere`) | `output/vsv/`, `output/sphere/` | minutes to hours by decays |
+| | `lu177_photon_emission_check.py` | photons per Lu-177 decay of the Geant4 decay against ICRP-107, line by line, with the Geant4 and data versions and the de-excitation settings (`--arm`, `--fluo` for diagnosis) | `output/vsv_lanconelli/photon_emission_check/` | about 1 min |
 | | `lu177_native_kernel.py` | kernel on an anisotropic PET voxel | `output/vsv_native*/` | about 13 min per grid at 2e7 decays, 8 threads |
 | | `lu177_patient_mc.py` | voxelised Lu-177 source in a CT phantom (GATE 10) | the folder given by `--output` | about 3400 decays/s on 8 threads |
 | `monte_carlo/` | `run_mc_pilot.py` | pilot runs of nb14 (resumable) | `data/processed/psma/mc_pilot/` | |
